@@ -344,6 +344,13 @@ jobs:
             cp "${SRC_CFG}" "${ASSETS_DIR}/databk.txt"
             grep -q "assets/databk.txt" ./flutter/pubspec.yaml || sed -i '/^[[:space:]]*assets:/a\    - assets/databk.txt' ./flutter/pubspec.yaml
             echo "Injected databk.txt ($(wc -c < "${ASSETS_DIR}/databk.txt") bytes)"
+            # Embed the signed config in the app: upstream Android never reads databk.txt from assets
+            CFG=$(tr -d '\r\n' < "${ASSETS_DIR}/databk.txt")
+            sed -i "s|customClientConfig: ''|customClientConfig: '${CFG}'|" ./flutter/lib/models/native_model.dart
+            sed -i "s|FFI.startServer(configPath, homePath, \"\")|FFI.startServer(configPath, homePath, \"${CFG}\")|" ./flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainService.kt
+            grep -qF "customClientConfig: '${CFG}'" ./flutter/lib/models/native_model.dart || { echo "Failed to patch native_model.dart"; exit 1; }
+            grep -qF "homePath, \"${CFG}\")" ./flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainService.kt || { echo "Failed to patch MainService.kt"; exit 1; }
+            echo "Embedded custom client config in Dart and Kotlin"
           fi
           for LOGO in ./custom-config/logos/*; do
             [ -f "${LOGO}" ] || continue
