@@ -183,6 +183,35 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      - name: Provide unzip for flutter-action
+        # Current GitHub Windows runner images no longer ship `unzip` in Git Bash, which
+        # subosito/flutter-action v2.12.0 needs to extract the SDK (it then fails silently and
+        # `flutter` is missing). This shim extracts with Windows' bsdtar (tar.exe handles .zip).
+        if: env.SKIP_BUILD != 'true'
+        shell: bash
+        run: |
+          if command -v unzip >/dev/null 2>&1; then echo "unzip already available"; exit 0; fi
+          SHIM_DIR="${RUNNER_TEMP}/unzip-shim"
+          mkdir -p "${SHIM_DIR}"
+          cat > "${SHIM_DIR}/unzip" <<'SHIM'
+          #!/usr/bin/env bash
+          # Minimal shim: unzip [-q] [-o] ARCHIVE -d DEST
+          set -e
+          archive=""; dest="."
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -q|-o|-qo|-oq) shift ;;
+              -d) dest="$2"; shift 2 ;;
+              *) archive="$1"; shift ;;
+            esac
+          done
+          mkdir -p "$dest"
+          "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$archive")" -C "$(cygpath -w "$dest")"
+          SHIM
+          chmod +x "${SHIM_DIR}/unzip"
+          echo "${SHIM_DIR}" >> "${GITHUB_PATH}"
+          echo "Installed unzip shim in ${SHIM_DIR}"
+
       - name: Install flutter
         if: env.SKIP_BUILD != 'true'
         id: flutter
