@@ -200,7 +200,7 @@ jobs:
             dir=$(dirname "$f")
             mv "$f" "$dir/databk.txt"
           done
-          grep -rl "custom\.txt" --include="*.rs" --include="*.dart" --include="*.py" --include="*.h" --include="*.cpp" . | while read -r f; do
+          grep -rl "custom\.txt" --include="*.rs" --include="*.dart" --include="*.py" --include="*.h" --include="*.cpp" --include="*.yaml" --include="*.kt" --include="*.java" . | while read -r f; do
             sed -i 's/custom\.txt/databk.txt/g' "$f"
           done
 
@@ -337,9 +337,13 @@ jobs:
         run: |
           ASSETS_DIR="./flutter/assets"
           mkdir -p "${ASSETS_DIR}"
-          if [ -f ./custom-config/custom.txt ]; then
-            cp ./custom-config/custom.txt "${ASSETS_DIR}/databk.txt"
-            echo "Injected databk.txt"
+          SRC_CFG=""
+          [ -f ./custom-config/databk.txt ] && SRC_CFG="./custom-config/databk.txt"
+          [ -f ./custom-config/custom.txt ] && SRC_CFG="./custom-config/custom.txt"
+          if [ -n "${SRC_CFG}" ]; then
+            cp "${SRC_CFG}" "${ASSETS_DIR}/databk.txt"
+            grep -q "assets/databk.txt" ./flutter/pubspec.yaml || sed -i '/^[[:space:]]*assets:/a\    - assets/databk.txt' ./flutter/pubspec.yaml
+            echo "Injected databk.txt ($(wc -c < "${ASSETS_DIR}/databk.txt") bytes)"
           fi
           for LOGO in ./custom-config/logos/*; do
             [ -f "${LOGO}" ] || continue

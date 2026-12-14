@@ -161,7 +161,7 @@ jobs:
             dir=$(dirname "$f")
             mv "$f" "$dir/databk.txt"
           done
-          grep -rl "custom\.txt" --include="*.rs" --include="*.dart" --include="*.py" --include="*.h" --include="*.cpp" . | while read -r f; do
+          grep -rl "custom\.txt" --include="*.rs" --include="*.dart" --include="*.py" --include="*.h" --include="*.cpp" --include="*.yaml" . | while read -r f; do
             sed -i 's/custom\.txt/databk.txt/g' "$f"
           done
 
@@ -397,12 +397,16 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.backend-url != '' }}
         shell: bash
         run: |
-          if [ -f ./custom-config/custom.txt ]; then
-            cp ./custom-config/custom.txt ./rustdesk/databk.txt
-            echo "Injected databk.txt"
-          fi
           ASSETS_DIR="./rustdesk/data/flutter_assets/assets"
           mkdir -p "${ASSETS_DIR}"
+          SRC_CFG=""
+          [ -f ./custom-config/databk.txt ] && SRC_CFG="./custom-config/databk.txt"
+          [ -f ./custom-config/custom.txt ] && SRC_CFG="./custom-config/custom.txt"
+          if [ -n "${SRC_CFG}" ]; then
+            cp "${SRC_CFG}" ./rustdesk/databk.txt
+            cp "${SRC_CFG}" "${ASSETS_DIR}/databk.txt"
+            echo "Injected databk.txt ($(wc -c < ./rustdesk/databk.txt) bytes)"
+          fi
           for LOGO in ./custom-config/logos/*; do
             [ -f "${LOGO}" ] || continue
             cp "${LOGO}" "${ASSETS_DIR}/$(basename "${LOGO}")"
