@@ -354,6 +354,92 @@ jobs:
             echo "Injected logo: $(basename "${LOGO}")"
           done
 
+      # Android drops accessibility gestures on devices without a touchscreen (Android TV), so remote
+      # clicks do nothing there. Map the arrow keys and Enter to the D-pad global actions instead
+      # (Android 13+). Devices that have a touchscreen keep the upstream behaviour.
+      - name: Patch Android sources for Android TV (D-pad control, launcher entry)
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+
+          path = pathlib.Path("flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/InputService.kt")
+          src = path.read_text(encoding="utf-8")
+
+          def replace_once(text, old, new):
+              if text.count(old) != 1:
+                  raise SystemExit(f"Failed to patch InputService.kt, anchor not found exactly once: {old!r}")
+              return text.replace(old, new)
+
+          src = replace_once(
+              src,
+              "            } else if (tryHandlePowerKeyEvent(event)) {\n                return\n            }\n",
+              "            } else if (tryHandlePowerKeyEvent(event)) {\n                return\n"
+              "            } else if (tryHandleTvDpadKeyEvent(event)) {\n                return\n            }\n",
+          )
+
+          helper = '''    private val hasTouchInput: Boolean by lazy {
+                  packageManager.hasSystemFeature("android.hardware.touchscreen") ||
+                          packageManager.hasSystemFeature("android.hardware.faketouch")
+              }
+
+              private fun isEditingText(): Boolean {
+                  if (Build.VERSION.SDK_INT < 33) return false
+                  val inputMethod = getInputMethod() ?: return false
+                  val inputType = inputMethod.getCurrentInputEditorInfo()?.inputType ?: 0
+                  return inputMethod.getCurrentInputStarted() && inputType != 0
+              }
+
+              private fun tryHandleTvDpadKeyEvent(event: KeyEventAndroid): Boolean {
+                  if (Build.VERSION.SDK_INT < 33 || hasTouchInput) return false
+                  val action = when (event.keyCode) {
+                      KeyEventAndroid.KEYCODE_DPAD_UP -> GLOBAL_ACTION_DPAD_UP
+                      KeyEventAndroid.KEYCODE_DPAD_DOWN -> GLOBAL_ACTION_DPAD_DOWN
+                      KeyEventAndroid.KEYCODE_DPAD_LEFT -> GLOBAL_ACTION_DPAD_LEFT
+                      KeyEventAndroid.KEYCODE_DPAD_RIGHT -> GLOBAL_ACTION_DPAD_RIGHT
+                      KeyEventAndroid.KEYCODE_DPAD_CENTER -> GLOBAL_ACTION_DPAD_CENTER
+                      KeyEventAndroid.KEYCODE_ENTER, KeyEventAndroid.KEYCODE_NUMPAD_ENTER -> {
+                          // Let Enter submit the text field that is being edited.
+                          if (isEditingText()) return false
+                          GLOBAL_ACTION_DPAD_CENTER
+                      }
+                      else -> return false
+                  }
+                  // The global action already sends key down and key up.
+                  if (event.action == KeyEventAndroid.ACTION_DOWN) {
+                      val ok = performGlobalAction(action)
+                      Log.d(logTag, "TV D-pad keyCode:${event.keyCode} performed:$ok")
+                  }
+                  return true
+              }
+
+          '''
+          anchor = "    private fun tryHandlePowerKeyEvent("
+          src = replace_once(src, anchor, helper + anchor)
+
+          path.write_text(src, encoding="utf-8")
+          print("Patched InputService.kt for Android TV D-pad control")
+
+          # TV launchers only list apps that declare LEANBACK_LAUNCHER.
+          manifest = pathlib.Path("flutter/android/app/src/main/AndroidManifest.xml")
+          xml = manifest.read_text(encoding="utf-8")
+          launcher = '<category android:name="android.intent.category.LAUNCHER" />'
+          xml = replace_once(
+              xml,
+              launcher,
+              launcher + '\n                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />',
+          )
+          xml = replace_once(
+              xml,
+              "    <application\n",
+              '    <uses-feature android:name="android.software.leanback" android:required="false" />\n'
+              '    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />\n\n'
+              "    <application\n",
+          )
+          manifest.write_text(xml, encoding="utf-8")
+          print("Patched AndroidManifest.xml for Android TV launchers")
+          PY
+
       - name: Build rustdesk
         shell: bash
         env:
