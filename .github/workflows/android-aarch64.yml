@@ -371,6 +371,9 @@ jobs:
           # Redirect Maven Central to Google mirror to avoid HTTP 429 on shared GitHub runners
           mkdir -p ~/.gradle/init.d && echo "org.gradle.workers.max=2" >> ~/.gradle/gradle.properties
           printf '%s\n' 'allprojects { [buildscript.repositories, repositories].each { r -> r.all { if (it instanceof MavenArtifactRepository && (it.url.toString().contains("repo.maven.apache.org") || it.url.toString().contains("repo1.maven.org"))) { it.setUrl(new URI("https://maven-central.storage-download.googleapis.com/maven2/")) } } } }' > ~/.gradle/init.d/maven-mirror.gradle
+          # The init script does not reach Flutter's own Gradle plugin build: point every mavenCentral() at the mirror
+          grep -rlE --include='*.gradle' --include='*.gradle.kts' 'mavenCentral\(\)' "${FLUTTER_ROOT}/packages/flutter_tools/gradle" ./flutter/android | xargs -r sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }|g'
+          grep -rn 'maven-central.storage-download' "${FLUTTER_ROOT}/packages/flutter_tools/gradle" ./flutter/android || true
           case ${{ matrix.job.target }} in
             aarch64-linux-android)
               mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
