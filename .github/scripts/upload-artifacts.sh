@@ -12,9 +12,24 @@ BACKEND_URL="${1:?backend-url required}"
 BUILD_TOKEN="${2:?build-token required}"
 ARTIFACT_DIR="${3:?artifact-dir required}"
 
+# Name the files after the custom client's app-name, when one is set.
+# The config is base64(64-byte signature + JSON).
+APP_NAME=""
+for cfg in ./custom-config/custom.txt ./custom-config/databk.txt; do
+  [ -f "$cfg" ] || continue
+  APP_NAME=$(python3 -c "import base64,json,re,sys; n=json.loads(base64.b64decode(sys.stdin.read())[64:]).get('app-name') or ''; sys.stdout.write(re.sub(r'[^A-Za-z0-9_-]', '', n))" < "$cfg") || APP_NAME=""
+  break
+done
+
 FILES_ARGS=()
 for f in "$ARTIFACT_DIR"/*; do
-  [ -f "$f" ] && FILES_ARGS+=(-F "files=@$f")
+  [ -f "$f" ] || continue
+  name=$(basename "$f")
+  if [ -n "$APP_NAME" ]; then
+    name="${name/#rustdesk-/${APP_NAME}-}"
+  fi
+  echo "Uploading $(basename "$f") as ${name}"
+  FILES_ARGS+=(-F "files=@$f;filename=${name}")
 done
 
 if [ "${#FILES_ARGS[@]}" -eq 0 ]; then
