@@ -355,9 +355,10 @@ jobs:
           done
 
       # Android drops accessibility gestures on devices without a touchscreen (Android TV), so remote
-      # clicks do nothing there. Map the arrow keys and Enter to the D-pad global actions instead
-      # (Android 13+). Devices that have a touchscreen keep the upstream behaviour.
-      - name: Patch Android sources for Android TV (D-pad control, launcher entry)
+      # clicks do nothing there. On those devices (Android 13+) map the arrow keys and Enter to the
+      # D-pad global actions, and turn mouse clicks and scrolling into actions on the accessibility
+      # node under the cursor. Devices that have a touchscreen keep the upstream behaviour.
+      - name: Patch Android sources for Android TV (remote control, launcher entry)
         shell: bash
         run: |
           python3 - <<'PY'
@@ -368,7 +369,7 @@ jobs:
 
           def replace_once(text, old, new):
               if text.count(old) != 1:
-                  raise SystemExit(f"Failed to patch InputService.kt, anchor not found exactly once: {old!r}")
+                  raise SystemExit(f"Android TV patch failed, anchor not found exactly once: {old!r}")
               return text.replace(old, new)
 
           src = replace_once(
@@ -378,9 +379,158 @@ jobs:
               "            } else if (tryHandleTvDpadKeyEvent(event)) {\n                return\n            }\n",
           )
 
+          src = replace_once(
+              src,
+              "        val x = max(0, _x)\n        val y = max(0, _y)\n",
+              "        val x = max(0, _x)\n        val y = max(0, _y)\n\n"
+              "        if (tryHandleTvMouseInput(mask, x, y, _y)) {\n            return\n        }\n",
+          )
+          src = replace_once(
+              src,
+              "    fun onTouchInput(mask: Int, _x: Int, _y: Int) {\n",
+              "    fun onTouchInput(mask: Int, _x: Int, _y: Int) {\n"
+              "        if (tryHandleTvTouchInput(mask, _y)) {\n            return\n        }\n",
+          )
+
           helper = '''    private val hasTouchInput: Boolean by lazy {
                   packageManager.hasSystemFeature("android.hardware.touchscreen") ||
                           packageManager.hasSystemFeature("android.hardware.faketouch")
+              }
+
+              private val tvExecutor by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
+              private var tvDownX = 0
+              private var tvDownY = 0
+              private var tvDownTime = 0L
+              private var tvPanY = 0
+              private var tvLastScrollTime = 0L
+
+              private fun isTvInput(): Boolean = Build.VERSION.SDK_INT >= 33 && !hasTouchInput
+
+              private fun tryHandleTvMouseInput(mask: Int, x: Int, y: Int, wheelDelta: Int): Boolean {
+                  if (!isTvInput()) return false
+                  when (mask) {
+                      0, LEFT_MOVE -> {
+                          mouseX = x * SCREEN_INFO.scale
+                          mouseY = y * SCREEN_INFO.scale
+                      }
+                      LEFT_DOWN -> {
+                          leftIsDown = true
+                          tvDownX = mouseX
+                          tvDownY = mouseY
+                          tvDownTime = System.currentTimeMillis()
+                      }
+                      LEFT_UP -> {
+                          if (leftIsDown) {
+                              leftIsDown = false
+                              val dragY = mouseY - tvDownY
+                              if (abs(dragY) > WHEEL_STEP) {
+                                  tvScroll(tvDownX, tvDownY, dragY < 0)
+                              } else {
+                                  val held = System.currentTimeMillis() - tvDownTime
+                                  tvClick(mouseX, mouseY, held >= longPressDuration)
+                              }
+                          }
+                      }
+                      RIGHT_UP, BACK_UP -> performGlobalAction(GLOBAL_ACTION_BACK)
+                      MOUSE_TYPE_WHEEL -> if (wheelDelta != 0) tvScroll(mouseX, mouseY, wheelDelta < 0)
+                      // The wheel button keeps the upstream Home/Recents handling.
+                      else -> return false
+                  }
+                  return true
+              }
+
+              private fun tryHandleTvTouchInput(mask: Int, deltaY: Int): Boolean {
+                  if (!isTvInput()) return false
+                  when (mask) {
+                      TOUCH_PAN_START -> tvPanY = 0
+                      TOUCH_PAN_UPDATE -> {
+                          tvPanY += deltaY * SCREEN_INFO.scale
+                          if (abs(tvPanY) > WHEEL_STEP) {
+                              // A positive delta moves the finger up, which scrolls forward.
+                              tvScroll(mouseX, mouseY, tvPanY > 0)
+                              tvPanY = 0
+                          }
+                      }
+                      else -> {}
+                  }
+                  return true
+              }
+
+              // Nodes from [node] down to the deepest one at x,y. Prefers a branch with a node that matches.
+              private fun tvNodesAt(
+                  node: AccessibilityNodeInfo,
+                  x: Int,
+                  y: Int,
+                  match: (AccessibilityNodeInfo) -> Boolean
+              ): List<AccessibilityNodeInfo> {
+                  val bounds = Rect()
+                  node.getBoundsInScreen(bounds)
+                  if (!node.isVisibleToUser || !bounds.contains(x, y)) return emptyList()
+                  var fallback: List<AccessibilityNodeInfo> = emptyList()
+                  for (i in node.childCount - 1 downTo 0) {
+                      val child = node.getChild(i) ?: continue
+                      val nodes = tvNodesAt(child, x, y, match)
+                      if (nodes.any(match)) return listOf(node) + nodes
+                      if (fallback.isEmpty()) fallback = nodes
+                  }
+                  return listOf(node) + fallback
+              }
+
+              // The windows are ordered from top to bottom, so the on-screen keyboard comes first.
+              private fun tvFindNode(
+                  x: Int,
+                  y: Int,
+                  webFallback: Boolean,
+                  match: (AccessibilityNodeInfo) -> Boolean
+              ): AccessibilityNodeInfo? {
+                  if (Build.VERSION.SDK_INT >= 33) clearCache()
+                  val roots = windows.mapNotNull { it.root }.ifEmpty { listOfNotNull(rootInActiveWindow) }
+                  for (root in roots) {
+                      val nodes = tvNodesAt(root, x, y, match)
+                      // Web pages do not always flag the elements that react to a click.
+                      val web = nodes.indexOfLast { it.className?.toString() == "android.webkit.WebView" }
+                      val inner = if (webFallback && web >= 0) nodes.drop(web + 1) else nodes
+                      val found = inner.lastOrNull(match)
+                          ?: if (webFallback && web >= 0) nodes.last() else null
+                      if (found != null) return found
+                  }
+                  return null
+              }
+
+              private fun tvClick(x: Int, y: Int, longClick: Boolean) {
+                  tvExecutor.execute {
+                      try {
+                          var node: AccessibilityNodeInfo? = null
+                          var action = AccessibilityNodeInfo.ACTION_LONG_CLICK
+                          if (longClick) node = tvFindNode(x, y, false) { it.isLongClickable }
+                          if (node == null) {
+                              action = AccessibilityNodeInfo.ACTION_CLICK
+                              node = tvFindNode(x, y, true) { it.isClickable || it.isEditable }
+                          }
+                          if (node?.isEditable == true) node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                          val ok = node?.performAction(action)
+                          Log.d(logTag, "TV click x:$x y:$y long:$longClick node:${node?.className} performed:$ok")
+                      } catch (e: Exception) {
+                          Log.e(logTag, "TV click error:$e")
+                      }
+                  }
+              }
+
+              private fun tvScroll(x: Int, y: Int, forward: Boolean) {
+                  val now = System.currentTimeMillis()
+                  if (now - tvLastScrollTime < 150) return
+                  tvLastScrollTime = now
+                  tvExecutor.execute {
+                      try {
+                          val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                              else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                          var ok = tvFindNode(x, y, false) { it.isScrollable }?.performAction(action) ?: false
+                          if (!ok) ok = performGlobalAction(if (forward) GLOBAL_ACTION_DPAD_DOWN else GLOBAL_ACTION_DPAD_UP)
+                          Log.d(logTag, "TV scroll x:$x y:$y forward:$forward performed:$ok")
+                      } catch (e: Exception) {
+                          Log.e(logTag, "TV scroll error:$e")
+                      }
+                  }
               }
 
               private fun isEditingText(): Boolean {
@@ -391,7 +541,7 @@ jobs:
               }
 
               private fun tryHandleTvDpadKeyEvent(event: KeyEventAndroid): Boolean {
-                  if (Build.VERSION.SDK_INT < 33 || hasTouchInput) return false
+                  if (!isTvInput()) return false
                   val action = when (event.keyCode) {
                       KeyEventAndroid.KEYCODE_DPAD_UP -> GLOBAL_ACTION_DPAD_UP
                       KeyEventAndroid.KEYCODE_DPAD_DOWN -> GLOBAL_ACTION_DPAD_DOWN
@@ -418,7 +568,7 @@ jobs:
           src = replace_once(src, anchor, helper + anchor)
 
           path.write_text(src, encoding="utf-8")
-          print("Patched InputService.kt for Android TV D-pad control")
+          print("Patched InputService.kt for Android TV remote control")
 
           # TV launchers only list apps that declare LEANBACK_LAUNCHER.
           manifest = pathlib.Path("flutter/android/app/src/main/AndroidManifest.xml")
