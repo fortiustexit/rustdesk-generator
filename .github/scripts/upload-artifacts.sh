@@ -21,6 +21,17 @@ for cfg in ./custom-config/custom.txt ./custom-config/databk.txt; do
   break
 done
 
+# The Android signing action works inside the artifact directory: it leaves its
+# keystore (the private key!) and the unsigned copies next to the signed APK.
+# Never upload the keystore, and ship only the signed APK under the usual name.
+rm -f "$ARTIFACT_DIR"/*.jks "$ARTIFACT_DIR"/*.idsig
+for signed in "$ARTIFACT_DIR"/*-signed.apk; do
+  [ -f "$signed" ] || continue
+  base="${signed%-signed.apk}"
+  rm -f "${base}-aligned.apk"
+  mv -f "$signed" "${base}.apk"
+done
+
 FILES_ARGS=()
 for f in "$ARTIFACT_DIR"/*; do
   [ -f "$f" ] || continue
