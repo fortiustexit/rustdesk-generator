@@ -493,8 +493,29 @@ jobs:
         # both x64 and ARM64 platform configs; WcaUtil/DUtil ship arm64 libs. msbuild platform
         # is x64 / ARM64; the produced Package.msi is globbed since its bin/<platform>/ dir varies.
         run: |
+          # Name the MSI after the custom client's app-name. The app takes that name at
+          # runtime and looks for "<Program Files>\<app-name>\<app-name>.exe" and a service of
+          # the same name, so an MSI left as "RustDesk" installs something the app cannot find.
+          # preprocess.py locates the app as <app-name>.exe, hence the renamed copy of the dist.
+          # Names preprocess.py cannot handle (it runs the exe unquoted, so no spaces) keep the
+          # old "RustDesk" packaging.
+          $appName = 'RustDesk'
+          $connType = ''
+          $cfg = @('./custom-config/custom.txt', './custom-config/databk.txt') | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($cfg) {
+            $info = python -c "import base64,json,sys; d=json.loads(base64.b64decode(open(sys.argv[1]).read().strip())[64:]); print(json.dumps({'n': d.get('app-name') or '', 'c': d.get('conn-type') or ''}))" $cfg | ConvertFrom-Json
+            if ($info.n -cmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { $appName = $info.n }
+            elseif ($info.n) { Write-Warning "app-name '$($info.n)' cannot name an MSI; packaging as RustDesk" }
+            if ($info.c -in 'incoming', 'outgoing') { $connType = $info.c }
+          }
+          Write-Host "MSI app name: $appName"
+          if (Test-Path ./rustdesk-msi) { Remove-Item -Recurse -Force ./rustdesk-msi }
+          Copy-Item -Recurse ./rustdesk ./rustdesk-msi
+          if ($appName -ne 'RustDesk') { Move-Item ./rustdesk-msi/rustdesk.exe "./rustdesk-msi/$appName.exe" }
+          $preprocessArgs = @('--arp', '-d', '../../rustdesk-msi', '--app-name', $appName)
+          if ($connType) { $preprocessArgs += @('--conn-type', $connType) }
           pushd ./res/msi
-          python preprocess.py --arp -d ../../rustdesk
+          python preprocess.py @preprocessArgs
           nuget restore msi.sln
           $msiPlatform = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'ARM64' } else { 'x64' }
           msbuild msi.sln -p:Configuration=Release -p:Platform=$msiPlatform /p:TargetVersion=Windows10
